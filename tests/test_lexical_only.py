@@ -222,3 +222,24 @@ def test_hybrid_keyword_side_still_requires_every_word(tmp_path: Path) -> None:
 
     assert _build_fts_query("azul petroleo") == '"azul" AND "petroleo"'
     assert _build_fts_query("azul petroleo azul", match="any") == '"azul" OR "petroleo"'
+
+
+def test_keyword_only_scores_survive_words_that_are_everywhere(tmp_path: Path) -> None:
+    """A small memory about one topic: the topic word is in most chunks, so its BM25 IDF is ~0.
+    The keyword-only score must still rank and score the chunks that contain the words."""
+    notes = tmp_path / "notes"
+    notes.mkdir()
+    lines = [f"- La furgoneta tiene el detalle número {i}." for i in range(8)]
+    lines.append("- La furgoneta se llama Tortuga y es azul petróleo.")
+    (notes / "furgoneta.md").write_text("# Furgoneta\n\n" + "\n".join(lines) + "\n", encoding="utf-8")
+    indexer, db = build(write_config(tmp_path, notes, ['provider = "none"']))
+    try:
+        indexer.index_all()
+        hits = indexer.search("furgoneta Tortuga", max_results=3)
+        assert hits and "Tortuga" in hits[0].snippet
+        assert hits[0].score >= 0.9, hits[0].score
+        # Half of the words: at most half of the score.
+        assert all(h.score <= 0.5 for h in hits if "Tortuga" not in h.snippet)
+        assert indexer.search("haiku montaña", max_results=3) == []
+    finally:
+        db.close()

@@ -250,9 +250,11 @@ export OPENAI_API_KEY="..."
 ### Keyword-only search (no embeddings)
 
 With `provider = "none"` nothing is sent to an embedding model: chunks are indexed with
-SQLite FTS5 only and `search` ranks them with BM25. Any query word may match (chunks with
-more and rarer words rank first), so a question in natural language still finds things;
-the hybrid search keeps requiring every word on its keyword side.
+SQLite FTS5 only. Any query word may match, so a question in natural language still finds
+things; the hybrid search keeps requiring every word on its keyword side. The score is the
+share of the query words a chunk contains times its BM25 relative to the best hit (0.5–1):
+BM25 alone gives ~0 to a word that is in most chunks, which happens all the time in a small
+memory about a few topics. Remove stop words from the query before searching.
 
 `fallback = "lexical"` keeps a real provider configured but works keyword-only while its
 env vars are missing, instead of failing:
