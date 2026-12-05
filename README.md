@@ -247,6 +247,29 @@ Required env var:
 export OPENAI_API_KEY="..."
 ```
 
+### Keyword-only search (no embeddings)
+
+With `provider = "none"` nothing is sent to an embedding model: chunks are indexed with
+SQLite FTS5 only and `search` ranks them with BM25. Any query word may match (chunks with
+more and rarer words rank first), so a question in natural language still finds things;
+the hybrid search keeps requiring every word on its keyword side.
+
+`fallback = "lexical"` keeps a real provider configured but works keyword-only while its
+env vars are missing, instead of failing:
+
+```toml
+[embedding]
+provider = "azure_openai"
+deployment = "text-embedding-3-large"
+fallback = "lexical"   # default "error"
+```
+
+When the credentials appear, the next `index` embeds every chunk (the index signature
+changes from keyword-only to the real model); if they go away, it is rebuilt without
+vectors. Only missing credentials fall back: an unknown provider is still an error.
+`index`, `search --json` and `status` say `"mode": "hybrid"` or `"mode": "lexical"`, and a
+fallback adds `"lexical_reason"` with the missing env var names.
+
 For offline/dev smoke checks:
 
 ```bash
@@ -276,6 +299,7 @@ pip install -e /path/to/infinite-memory
 {
   "success": true,
   "query": "shipping label bug",
+  "mode": "hybrid",
   "results": [
     {
       "path": "/notes/incidents.md",

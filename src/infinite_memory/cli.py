@@ -6,7 +6,7 @@ import sys
 
 from .config import default_config_text, load_config, resolve_config_path
 from .db import MemoryDB
-from .embeddings import build_embedding_provider
+from .embeddings import EmbeddingConfigError, build_embedding_provider
 from .indexer import MemoryIndexer
 from .sources import synced_at_key
 from .watcher import watch
@@ -54,6 +54,7 @@ def cmd_index(args: argparse.Namespace) -> int:
                     "removed": stats.removed,
                     "chunks": stats.chunks,
                     "embedded": stats.embedded,
+                    **_mode(indexer),
                     "sources": [_source_result(result) for result in stats.sources],
                     "db_path": str(indexer.config.watch.db_path),
                 },
@@ -63,6 +64,21 @@ def cmd_index(args: argparse.Namespace) -> int:
         return 0
     finally:
         db.close()
+
+
+def _mode(indexer: MemoryIndexer) -> dict:
+    """``mode`` is "hybrid" or "lexical"; a lexical fallback says why (env var names, no values)."""
+    payload = {"mode": indexer.mode}
+    if indexer.lexical_only:
+        payload["lexical_reason"] = getattr(indexer.embedder, "reason", "")
+    return payload
+
+
+def _status_mode(config, db: MemoryDB) -> dict:
+    try:
+        return _mode(MemoryIndexer(config, db, build_embedding_provider(config.embedding)))
+    except EmbeddingConfigError as exc:
+        return {"mode": "unavailable", "mode_error": str(exc)}
 
 
 def _source_result(result) -> dict:
@@ -81,6 +97,7 @@ def cmd_search(args: argparse.Namespace) -> int:
         payload = {
             "success": True,
             "query": args.query,
+            **_mode(indexer),
             "results": [hit.__dict__ for hit in hits],
         }
         if args.json:
@@ -119,6 +136,7 @@ def cmd_status(args: argparse.Namespace) -> int:
                     ],
                     "embedding_provider": config.embedding.provider,
                     "embedding_model": config.embedding.model,
+                    **_status_mode(config, db),
                     "vector_backend": db.vector_backend,
                     "vector_rows": db.count_vector_rows(),
                     "chunking": {

@@ -24,6 +24,31 @@ class EmbeddingConfigError(RuntimeError):
     pass
 
 
+class MissingCredentialsError(EmbeddingConfigError):
+    """The provider is valid but its env vars are not set (the only case ``fallback`` covers)."""
+
+
+LEXICAL_PROVIDERS = {"none", "lexical", "off"}
+
+
+@dataclass
+class LexicalOnlyProvider:
+    """No embeddings at all: chunks are stored without a vector and search is keyword-only (FTS5).
+
+    Used when ``provider = "none"`` or, with ``fallback = "lexical"``, while the real provider's
+    credentials are missing. ``reason`` says why (env var names only, never values)."""
+
+    reason: str = "provider = none"
+    lexical_only: bool = True
+
+    def embed(self, texts: list[str]) -> list[list[float]]:
+        return [[] for _ in texts]
+
+
+def is_lexical_only(provider: object) -> bool:
+    return bool(getattr(provider, "lexical_only", False))
+
+
 @dataclass
 class HashEmbeddingProvider:
     dimension: int = 384
@@ -105,13 +130,24 @@ def _extract_embeddings(data: dict, expected_count: int) -> list[list[float]]:
 
 def build_embedding_provider(config: EmbeddingConfig) -> EmbeddingProvider:
     provider = config.provider.lower().strip()
+    if provider in LEXICAL_PROVIDERS:
+        return LexicalOnlyProvider()
+    try:
+        return _build_remote_or_local(config, provider)
+    except MissingCredentialsError as exc:
+        if config.fallback == "lexical":
+            return LexicalOnlyProvider(reason=str(exc))
+        raise
+
+
+def _build_remote_or_local(config: EmbeddingConfig, provider: str) -> EmbeddingProvider:
     if provider in {"hash", "local_hash", "test"}:
         return HashEmbeddingProvider(dimension=config.dimension)
 
     if provider == "openai":
         api_key = os.getenv(config.openai_api_key_env)
         if not api_key:
-            raise EmbeddingConfigError(f"Missing env var {config.openai_api_key_env}")
+            raise MissingCredentialsError(f"Missing env var {config.openai_api_key_env}")
         return OpenAIEmbeddingProvider(
             model=config.model,
             api_key=api_key,
@@ -137,7 +173,7 @@ def build_embedding_provider(config: EmbeddingConfig) -> EmbeddingProvider:
         if not deployment:
             missing.append(config.azure_deployment_env)
         if missing:
-            raise EmbeddingConfigError("Missing env vars: " + ", ".join(missing))
+            raise MissingCredentialsError("Missing env vars: " + ", ".join(missing))
         return AzureOpenAIEmbeddingProvider(
             endpoint=endpoint,
             api_key=api_key,

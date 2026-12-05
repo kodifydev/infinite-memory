@@ -298,6 +298,7 @@ class MemoryDB:
         lexical_weight: float,
         min_score: float,
         candidate_multiplier: int,
+        lexical_match: str = "all",
     ) -> list[SearchHit]:
         candidate_limit = min(
             VECTOR_CANDIDATE_LIMIT,
@@ -310,7 +311,7 @@ class MemoryDB:
             candidates[rowid] = _Candidate(row=row, vector_score=score)
 
         keyword_ids: set[int] = set()
-        for row, score in self._keyword_candidates(query_text, candidate_limit):
+        for row, score in self._keyword_candidates(query_text, candidate_limit, match=lexical_match):
             rowid = int(row["id"])
             keyword_ids.add(rowid)
             candidate = candidates.get(rowid)
@@ -385,8 +386,10 @@ class MemoryDB:
         scored.sort(key=lambda item: item[1], reverse=True)
         return scored[:limit]
 
-    def _keyword_candidates(self, query_text: str, limit: int) -> list[tuple[sqlite3.Row, float]]:
-        fts_query = _build_fts_query(query_text)
+    def _keyword_candidates(
+        self, query_text: str, limit: int, *, match: str = "all"
+    ) -> list[tuple[sqlite3.Row, float]]:
+        fts_query = _build_fts_query(query_text, match=match)
         if not fts_query or limit <= 0:
             return []
         try:
@@ -407,11 +410,12 @@ class MemoryDB:
         return [(row, _bm25_rank_to_score(float(row["rank"]))) for row in rows]
 
 
-def _build_fts_query(raw: str) -> str | None:
+def _build_fts_query(raw: str, *, match: str = "all") -> str | None:
     tokens = [token.strip() for token in FTS_QUERY_TOKEN_RE.findall(raw) if token.strip()]
     if not tokens:
         return None
-    return " AND ".join(f'"{token.replace(chr(34), "")}"' for token in tokens)
+    joiner = " OR " if match == "any" else " AND "
+    return joiner.join(f'"{token.replace(chr(34), "")}"' for token in dict.fromkeys(tokens))
 
 
 def _bm25_rank_to_score(rank: float) -> float:
