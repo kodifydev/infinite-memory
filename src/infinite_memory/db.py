@@ -7,6 +7,7 @@ import math
 import re
 import sqlite3
 import time
+import unicodedata
 from typing import Any
 
 FTS_QUERY_TOKEN_RE = re.compile(r"\w+", re.UNICODE)
@@ -298,6 +299,7 @@ class MemoryDB:
         lexical_weight: float,
         min_score: float,
         candidate_multiplier: int,
+        lexical_match: str = "all",
     ) -> list[SearchHit]:
         candidate_limit = min(
             VECTOR_CANDIDATE_LIMIT,
@@ -310,7 +312,7 @@ class MemoryDB:
             candidates[rowid] = _Candidate(row=row, vector_score=score)
 
         keyword_ids: set[int] = set()
-        for row, score in self._keyword_candidates(query_text, candidate_limit):
+        for row, score in self._keyword_candidates(query_text, candidate_limit, match=lexical_match):
             rowid = int(row["id"])
             keyword_ids.add(rowid)
             candidate = candidates.get(rowid)
@@ -385,8 +387,10 @@ class MemoryDB:
         scored.sort(key=lambda item: item[1], reverse=True)
         return scored[:limit]
 
-    def _keyword_candidates(self, query_text: str, limit: int) -> list[tuple[sqlite3.Row, float]]:
-        fts_query = _build_fts_query(query_text)
+    def _keyword_candidates(
+        self, query_text: str, limit: int, *, match: str = "all"
+    ) -> list[tuple[sqlite3.Row, float]]:
+        fts_query = _build_fts_query(query_text, match=match)
         if not fts_query or limit <= 0:
             return []
         try:
@@ -404,14 +408,42 @@ class MemoryDB:
             ).fetchall()
         except sqlite3.OperationalError:
             return []
+        if match == "any":
+            return _coverage_scores(rows, query_text)
         return [(row, _bm25_rank_to_score(float(row["rank"]))) for row in rows]
 
 
-def _build_fts_query(raw: str) -> str | None:
+def _build_fts_query(raw: str, *, match: str = "all") -> str | None:
     tokens = [token.strip() for token in FTS_QUERY_TOKEN_RE.findall(raw) if token.strip()]
     if not tokens:
         return None
-    return " AND ".join(f'"{token.replace(chr(34), "")}"' for token in tokens)
+    joiner = " OR " if match == "any" else " AND "
+    return joiner.join(f'"{token.replace(chr(34), "")}"' for token in dict.fromkeys(tokens))
+
+
+def _fold_tokens(text: str) -> set[str]:
+    """Lowercase tokens without diacritics, as FTS5's default unicode61 tokenizer compares them."""
+    folded = "".join(
+        c for c in unicodedata.normalize("NFD", text.lower()) if unicodedata.category(c) != "Mn"
+    )
+    return set(FTS_QUERY_TOKEN_RE.findall(folded))
+
+
+def _coverage_scores(rows: list[sqlite3.Row], query_text: str) -> list[tuple[sqlite3.Row, float]]:
+    """Keyword-only score: share of the query words the chunk contains, times its BM25 relative
+    to the best hit (0.5–1). BM25 alone is not usable as an absolute score on a small, focused
+    corpus: a word in more than half of the chunks gets an IDF of ~0 and every hit scores ~0."""
+    terms = _fold_tokens(query_text)
+    if not terms or not rows:
+        return []
+    relevance = [max(0.0, -float(row["rank"])) for row in rows]
+    best = max(relevance) or 1.0
+    scored = []
+    for row, rel in zip(rows, relevance, strict=True):
+        coverage = len(terms & _fold_tokens(row["text"])) / len(terms)
+        scored.append((row, coverage * (0.5 + 0.5 * rel / best)))
+    scored.sort(key=lambda item: item[1], reverse=True)
+    return scored
 
 
 def _bm25_rank_to_score(rank: float) -> float:

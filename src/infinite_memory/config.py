@@ -12,6 +12,7 @@ APP_NAME = "infinite-memory"
 CONFIG_ENV_VAR = "INFINITE_MEMORY_CONFIG"
 DEFAULT_CONFIG_PATH = Path("~/.config/infinite-memory/config.toml")
 DEFAULT_DB_PATH = Path("~/.local/share/infinite-memory/index.sqlite")
+EMBEDDING_FALLBACKS = {"error", "lexical"}
 
 
 def expand_path(value: str | Path) -> Path:
@@ -78,6 +79,9 @@ class EmbeddingConfig:
     azure_api_key_env: str = "AZURE_OPENAI_API_KEY"
     azure_deployment_env: str = "AZURE_OPENAI_EMBEDDING_DEPLOYMENT"
     azure_api_version_env: str = "AZURE_OPENAI_API_VERSION"
+    # What to do when the provider's credentials are missing: "error" (raise, the default) or
+    # "lexical" (index and search with keywords only until the credentials appear).
+    fallback: str = "error"
 
 
 @dataclass(frozen=True)
@@ -185,7 +189,10 @@ def load_config(path: str | Path | None = None) -> Config:
             embed_raw.get("azure_deployment_env", "AZURE_OPENAI_EMBEDDING_DEPLOYMENT")
         ),
         azure_api_version_env=str(embed_raw.get("azure_api_version_env", "AZURE_OPENAI_API_VERSION")),
+        fallback=str(embed_raw.get("fallback", "error")),
     )
+    if embedding.fallback not in EMBEDDING_FALLBACKS:
+        raise ValueError(f"embedding.fallback must be one of {sorted(EMBEDDING_FALLBACKS)}")
     search = SearchConfig(
         vector_weight=float(search_raw.get("vector_weight", 0.7)),
         lexical_weight=float(search_raw.get("lexical_weight", 0.3)),

@@ -247,6 +247,31 @@ Required env var:
 export OPENAI_API_KEY="..."
 ```
 
+### Keyword-only search (no embeddings)
+
+With `provider = "none"` nothing is sent to an embedding model: chunks are indexed with
+SQLite FTS5 only. Any query word may match, so a question in natural language still finds
+things; the hybrid search keeps requiring every word on its keyword side. The score is the
+share of the query words a chunk contains times its BM25 relative to the best hit (0.5–1):
+BM25 alone gives ~0 to a word that is in most chunks, which happens all the time in a small
+memory about a few topics. Remove stop words from the query before searching.
+
+`fallback = "lexical"` keeps a real provider configured but works keyword-only while its
+env vars are missing, instead of failing:
+
+```toml
+[embedding]
+provider = "azure_openai"
+deployment = "text-embedding-3-large"
+fallback = "lexical"   # default "error"
+```
+
+When the credentials appear, the next `index` embeds every chunk (the index signature
+changes from keyword-only to the real model); if they go away, it is rebuilt without
+vectors. Only missing credentials fall back: an unknown provider is still an error.
+`index`, `search --json` and `status` say `"mode": "hybrid"` or `"mode": "lexical"`, and a
+fallback adds `"lexical_reason"` with the missing env var names.
+
 For offline/dev smoke checks:
 
 ```bash
@@ -276,6 +301,7 @@ pip install -e /path/to/infinite-memory
 {
   "success": true,
   "query": "shipping label bug",
+  "mode": "hybrid",
   "results": [
     {
       "path": "/notes/incidents.md",

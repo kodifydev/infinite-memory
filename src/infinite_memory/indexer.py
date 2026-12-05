@@ -8,7 +8,7 @@ import json
 from .chunking import chunk_markdown
 from .config import Config
 from .db import MemoryDB, SearchHit
-from .embeddings import EmbeddingProvider
+from .embeddings import EmbeddingProvider, is_lexical_only
 from .sources import SourceSyncResult, sync_source
 
 
@@ -33,6 +33,15 @@ class MemoryIndexer:
         self.embedder = embedder
         self.embedded_chunks = 0
 
+    @property
+    def lexical_only(self) -> bool:
+        """True when there are no embeddings (``provider = "none"`` or the lexical fallback)."""
+        return is_lexical_only(self.embedder)
+
+    @property
+    def mode(self) -> str:
+        return "lexical" if self.lexical_only else "hybrid"
+
     def index_signature(self) -> str:
         chunking: dict[str, int | str] = {
             "tokens": self.config.chunking.tokens,
@@ -45,7 +54,9 @@ class MemoryIndexer:
         return json.dumps(
             {
                 "chunking": chunking,
-                "embedding": {
+                # A lexical-only index has no vectors: when the credentials appear, the signature
+                # changes and every chunk is embedded; if they go away, it is rebuilt without them.
+                "embedding": {"provider": "none"} if self.lexical_only else {
                     "provider": self.config.embedding.provider,
                     "model": self.config.embedding.model,
                     "dimension": self.config.embedding.dimension,
@@ -134,7 +145,8 @@ class MemoryIndexer:
             computed = self.embedder.embed([texts[index] for index in batch])
             for index, embedding in zip(batch, computed, strict=True):
                 embeddings[index] = embedding
-        self.embedded_chunks += len(missing)
+        if not self.lexical_only:
+            self.embedded_chunks += len(missing)
 
         rows = [
             (chunk.index, chunk.start_line, chunk.end_line, chunk.text, embedding)
@@ -153,6 +165,20 @@ class MemoryIndexer:
         self.db.remove_path(path.resolve())
 
     def search(self, query: str, *, max_results: int = 5, min_score: float | None = None) -> list[SearchHit]:
+        if self.lexical_only:
+            # Keywords carry the whole score, and any of them may match (BM25 ranks the chunks
+            # with more and rarer query words first): requiring all of them, as the hybrid
+            # search does, finds nothing for a question asked in natural language.
+            return self.db.search(
+                [],
+                query,
+                max_results=max(1, max_results),
+                vector_weight=0.0,
+                lexical_weight=1.0,
+                min_score=self.config.search.min_score if min_score is None else min_score,
+                candidate_multiplier=self.config.search.candidate_multiplier,
+                lexical_match="any",
+            )
         query_embedding = self.embedder.embed([query])[0]
         return self.db.search(
             query_embedding,
